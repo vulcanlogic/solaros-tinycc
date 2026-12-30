@@ -38,7 +38,16 @@ CONVERT(i64_f32,int64_t,float) CONVERT(u64_f32,uint64_t,float)
 CONVERT(i32_f64,int32_t,double) CONVERT(u32_f64,uint32_t,double)
 CONVERT(i64_f64,int64_t,double) CONVERT(u64_f64,uint64_t,double)
 CONVERT(f32_i32,float,int32_t) CONVERT(f32_u32,float,uint32_t)
+#ifdef __riscv
+/* RV32 libgcc's float-to-wide helpers contain fixed-address data. The
+ * equivalent double conversion uses the private position-independent runtime. */
+extern int64_t __fixdfdi(double);
+extern uint64_t __fixunsdfdi(double);
+int64_t __solar_cc_f32_i64(float value) { return __fixdfdi(value); }
+uint64_t __solar_cc_f32_u64(float value) { return __fixunsdfdi(value); }
+#else
 CONVERT(f32_i64,float,int64_t) CONVERT(f32_u64,float,uint64_t)
+#endif
 CONVERT(f64_i32,double,int32_t) CONVERT(f64_u32,double,uint32_t)
 CONVERT(f64_i64,double,int64_t) CONVERT(f64_u64,double,uint64_t)
 CONVERT(f32_f64,float,double) CONVERT(f64_f32,double,float)

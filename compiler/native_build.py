@@ -135,7 +135,7 @@ def use_packed_standard_runtime(source):
                     'if(tcc_compile(s1,s1->filetype,NULL,-1,&solar_os_cc_standard_source)) return -1;')
 
 
-def build_builtin(cc, prefix, output, destination, libgcc):
+def build_builtin(cc, prefix, output, destination, archives, arch):
     destination.mkdir(parents=True, exist_ok=True)
     # Resolve reset-region boundaries while retaining ordinary firmware
     # sections and relocations. Final ESP-IDF linking assigns all addresses.
@@ -157,8 +157,8 @@ def build_builtin(cc, prefix, output, destination, libgcc):
         raw = destination / (name + '.raw.o')
         isolated = destination / (name + '.isolated.o')
         local = destination / (name + '.o')
-        run(cc, '-r', '-nostdlib', *(['-Wl,-T,' + str(layout)] if name == 'tinycc' else []),
-            *[output / obj for obj in inputs], libgcc, '-o', raw)
+        run(cc, *arch, '-r', '-nostdlib', *(['-Wl,-T,' + str(layout)] if name == 'tinycc' else []),
+            *[output / obj for obj in inputs], *archives, '-o', raw)
         entry = isolate(prefix + 'nm', prefix + 'objcopy', raw, isolated, 'solar_os_' + name + '_')
         run(prefix + 'objcopy', '--keep-global-symbol=' + entry, isolated, local)
         objects.append(local)
@@ -170,10 +170,13 @@ def build_builtin(cc, prefix, output, destination, libgcc):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path)
-    parser.add_argument("--output", type=Path, default=CACHE / "native", help="native artifact build directory")
+    parser.add_argument("--output", type=Path, help="native artifact build directory")
     parser.add_argument("--builtin-output", type=Path, help="also build isolated firmware objects")
+    parser.add_argument("--target", choices=("esp32s3", "esp32p4", "esp32s31"), default="esp32s3")
     args = parser.parse_args()
-    source = prepare(args.archive)
+    riscv = args.target != "esp32s3"
+    backend = "riscv32" if riscv else "xtensa"
+    source = prepare(args.archive, backend)
     replace(source / "libtcc.c", 'tcc_open_bf(s1, "<string>", len);',
             'tcc_open_bf(s1, solar_os_cc_source_name(), len);')
     use_packed_standard_runtime(source)
@@ -193,6 +196,8 @@ def main():
         ("xtensa-gen.c", "static void xt_byte(unsigned value)\n{", "static void xt_byte(unsigned value)\n{\n    solar_os_cc_checkpoint();"),
     ):
         replace(source / file, old, new)
+    replace(source / "riscv32-gen.c", "static void rv_word(unsigned word)\n{",
+            "static void rv_word(unsigned word)\n{\n    solar_os_cc_checkpoint();")
     with (source / "libtcc.c").open("a") as stream:
         stream.write('\n#include "embedded.c"\n')
     shutil.copyfile(HERE / "embedded.c", source / "embedded.c")
@@ -200,10 +205,12 @@ def main():
     (source / "embedded-hook.h").write_text(
         '#include "solar_os_cc_runtime_source.h"\n'
         'void solar_os_cc_checkpoint(void);\nconst char *solar_os_cc_source_name(void);\n')
-    output = args.output.resolve(); output.mkdir(parents=True, exist_ok=True)
-    cc = Path.home() / ".platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc"
+    output = (args.output or CACHE / ("native-" + args.target if riscv else "native")).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    arch = ["-march=rv32imafc_zicsr_zifencei", "-mabi=ilp32f", "-mno-relax"] if riscv else []
+    cc = Path.home() / ".platformio/packages" / ("toolchain-riscv32-esp/bin/riscv32-esp-elf-gcc" if riscv else "toolchain-xtensa-esp-elf/bin/xtensa-esp32s3-elf-gcc")
     prefix = str(cc)[:-3]
-    flags = ["-std=gnu11", "-Os", "-g0", "-fPIC", "-fvisibility=hidden", "-ffunction-sections",
+    flags = [*arch, "-std=gnu11", "-Os", "-g0", "-fPIC", "-fvisibility=hidden", "-ffunction-sections",
              "-fno-asynchronous-unwind-tables", "-fno-unwind-tables", "-fno-builtin",
              "-I" + str(ROOT / "include"), "-I" + str(HERE / "include"), "-I" + str(source)]
     # The standalone ELF validator only needs ESP error constants/compiler
@@ -211,7 +218,7 @@ def main():
     (output / "sdkconfig.h").write_text("#pragma once\n")
     flags += ["-I" + str(ROOT / "src/services"), "-I" + str(ROOT / "protocol/display_link/include"), "-I" + str(output),
               "-I" + str(Path.home() / ".platformio/packages/framework-espidf/components/esp_common/include")]
-    run(cc, *flags, "-finstrument-functions", "-DTCC_TARGET_XTENSA=1", "-DCONFIG_TCC_STATIC=1",
+    run(cc, *flags, "-finstrument-functions", "-DTCC_TARGET_" + backend.upper() + "=1", "-DSOLAR_CC_MCU_" + args.target.upper() + "=1", "-DCONFIG_TCC_STATIC=1",
         "-DCONFIG_TCC_SEMLOCK=0", "-DCONFIG_TCC_BACKTRACE=0", "-DCONFIG_TCC_BCHECK=0",
         "-include", source / "embedded-hook.h", "-c", source / "libtcc.c", "-o", output / "core.raw.o")
     raw = (output / "core.raw.o").read_bytes()
@@ -244,43 +251,63 @@ def main():
                        ("sdk_reader",HERE/"sdk_reader.c"),
                        ("validator", ROOT / "src/services/solar_os_native_elf.c")):
         run(cc, *flags, "-I", output, "-c", path, "-o", output / (name + ".o"))
-    layout = (ROOT / "modules/espdl/layout.ld").read_text()
-    marker = "*(.solaros_cpp_anchor)"
-    layout = layout.replace(marker, marker + " . = ALIGN(16); __cc_data_start = .; *(.tcccore.data*) __cc_data_end = .;")
-    marker = "*(.bss .bss.* .gnu.linkonce.b.*)"
-    if layout.count(marker) != 1: raise RuntimeError("review module BSS linker layout")
-    layout = layout.replace(marker, ". = ALIGN(16); __cc_bss_start = .; *(.tcccore.bss*) __cc_bss_end = .; " + marker)
+    if riscv:
+        layout = """SECTIONS {
+  .tcccore_data : ALIGN(16) {
+    __cc_data_start = .; *(.tcccore.data*) __cc_data_end = .;
+  }
+} INSERT AFTER .data;
+SECTIONS {
+  .tcccore_bss (NOLOAD) : ALIGN(16) {
+    __cc_bss_start = .; *(.tcccore.bss*) __cc_bss_end = .; . += 4;
+  }
+} INSERT AFTER .bss;
+"""
+    else:
+        layout_path = ROOT / "scripts/native_module/layout.ld"
+        if not layout_path.exists(): layout_path = ROOT / "modules/espdl/layout.ld"
+        layout = layout_path.read_text()
+        marker = "*(.solaros_cpp_anchor)"
+        layout = layout.replace(marker, marker + " . = ALIGN(16); __cc_data_start = .; *(.tcccore.data*) __cc_data_end = .;")
+        marker = "*(.bss .bss.* .gnu.linkonce.b.*)"
+        if layout.count(marker) != 1: raise RuntimeError("review module BSS linker layout")
+        layout = layout.replace(marker, ". = ALIGN(16); __cc_bss_start = .; *(.tcccore.bss*) __cc_bss_end = .; " + marker)
     (output / "layout.ld").write_text(layout)
-    libgcc = Path(subprocess.check_output([str(cc), "-print-libgcc-file-name"], text=True).strip())
-    run(prefix + "objcopy", "--set-section-flags", ".rodata*=alloc,load,data,contents",
+    libgcc = Path(subprocess.check_output([str(cc), *arch, "-print-libgcc-file-name"], text=True).strip())
+    run(prefix + "objcopy", *([] if riscv else ["--set-section-flags", ".rodata*=alloc,load,data,contents"]),
         "--remove-section=.eh_frame", libgcc, output / "libgcc.a")
+    archives = [output / "libgcc.a"]
+    if riscv:
+        run(cc,*flags,"-c",ROOT/"scripts/native_riscv_runtime.c","-o",output/"native_riscv_runtime.o")
+        archives = [output / "native_riscv_runtime.o", CACHE / "support-riscv32/libsoftfp.a", *archives]
     # Hide all private runtime/compiler names; only the versioned host imports escape.
     for name, objects in (("tinycc.library", ["core.o", "runtime.o", "module.o"]), ("cc.app", ["client.o", "sdk_cli.o", "sdk_reader.o", "project.o", "validator.o"])):
-        run(cc, "-r", "-nostdlib", *[output / p for p in objects], output / "libgcc.a", "-o", output / (name + ".o"))
+        run(cc, *arch, "-r", "-nostdlib", *[output / p for p in objects], *archives, "-o", output / (name + ".o"))
         namespace = "solar_os_tinycc_" if name == "tinycc.library" else "solar_os_cc_"
         entry = isolate(prefix + "nm", prefix + "objcopy", output / (name + ".o"),
                         output / (name + ".isolated.o"), namespace)
         run(prefix + "objcopy", "--keep-global-symbol=" + entry,
             output / (name + ".isolated.o"), output / (name + ".local.o"))
-        run(cc, "-nostdlib", "-nostartfiles", "-shared", "-Wl,-Bsymbolic", "-Wl,--gc-sections",
+        run(cc, *arch, "-nostdlib", "-nostartfiles", "-shared", "-Wl,-Bsymbolic", "-Wl,--gc-sections",
+            *(["-Wl,-z,max-page-size=4096", "-Wl,-z,text"] if riscv else []),
             "-Wl,-e," + entry, "-Wl,-T," + str(output / "layout.ld"), output / (name + ".local.o"),
             "-o", output / (name + ".elf"))
         run(prefix + "strip", "--strip-unneeded", "--remove-section=.got.loc", "--remove-section=.dynamic",
-            "--remove-section=.xt.lit", "--remove-section=.xt.prop", "--remove-section=.xtensa.info", output / (name + ".elf"))
-    sys.path.insert(0, str(ROOT / "modules/espdl"))
+            "--remove-section=.riscv.attributes", "--remove-section=.xt.lit", "--remove-section=.xt.prop", "--remove-section=.xtensa.info", output / (name + ".elf"))
+    sys.path.insert(0, str(ROOT / "scripts/native_module" if (ROOT / "scripts/native_module/verify.py").exists() else ROOT / "modules/espdl"))
     from verify import verify
     run("cc", "-std=c11", "-O2", "-include", "stdbool.h", "-I", ROOT / "tests/host",
         "-I", ROOT / "include", "-I", ROOT / "src/services",
         HERE / "elf_check.c", ROOT / "src/services/solar_os_native_elf.c", "-o", CACHE / "elf-check")
     report = {"version":version,"client_version":tomllib.loads((REPO/"packages/cc/module.toml").read_text())["version"],
-              "upstream": json.loads((HERE / "upstream.json").read_text())["revision"],
-              "support":json.loads((CACHE/"support/build.json").read_text()),
+              "target": args.target, "upstream": json.loads((HERE / "upstream.json").read_text())["revision"],
+              "support":json.loads((CACHE/("support-riscv32" if riscv else "support")/"build.json").read_text()),
               "gcc": subprocess.check_output([str(cc), "-dumpfullversion"], text=True).strip(),
               "sdk": {name: hashlib.sha256(data).hexdigest() for name, data in headers.items()},
               "sources": {os.path.relpath(path, HERE): hashlib.sha256(path.read_bytes()).hexdigest()
                           for path in [ROOT / "src/services/solar_os_native_elf.c",
                                        ROOT / "src/services/solar_os_native_elf.h"] + [HERE / name for name in ("runtime.c", "embedded.c", "client.c", "module.c",
-                                                               "native_build.py", "sdk_inventory.py", "isolate.py", "xtensa-gen.c", "xtensa-link.c",
+                                                               "native_build.py", "sdk_inventory.py", "isolate.py", "xtensa-gen.c", "xtensa-link.c", "riscv32-gen.c", "riscv32-link.c",
                                                                "include/solar_os_cc_abi.h","support.c","support_build.py",
                                                                "support-bridge.c","standard-bridge.c","build.py","driver.c","sdk_reader.c","sdk_reader.h","sdk_cli.c","sdk_cli.h","project.c","project.h","sdk_runtime.c","sdk_packed.h")]
                           +[ROOT/"include/solar_os_native_sdk.h", ROOT/"scripts/pack_lz4.py",
@@ -290,15 +317,15 @@ def main():
     for name in ("tinycc.library.elf", "cc.app.elf"):
         path = output / name
         imports = verify(path, {"solar_os_native_library_host_v1", "solar_os_native_host_v1",
-                                "memcpy", "memmove", "memset", "memcmp", "strlen", "setjmp", "longjmp"})
-        run(CACHE / "elf-check", path)
+                                "memcpy", "memmove", "memset", "memcmp", "strlen", "setjmp", "longjmp"}, machine=243 if riscv else 94)
+        run(CACHE / "elf-check", *(["--riscv"] if riscv else []), path)
         report["artifacts"][name] = {"bytes": path.stat().st_size, "imports": imports,
                                      "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
     if args.builtin_output:
         (output / 'sdk_packed.inc').write_text(pack_sdk_headers(headers))
         run(cc, *flags, '-DSOLAR_OS_CC_PACKED_SDK=1',
             '-c', HERE / 'runtime.c', '-o', output / 'runtime.builtin.o')
-        build_builtin(cc, prefix, output, args.builtin_output.resolve(), libgcc)
+        build_builtin(cc, prefix, output, args.builtin_output.resolve(), archives, arch)
     (output / "build.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report["artifacts"], indent=2))
 

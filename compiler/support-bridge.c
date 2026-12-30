@@ -29,8 +29,13 @@ needed:;
         const struct cc_support_relocation *r=cc_support_relocations+i;
         Section *target=targets[cc_support_sections[r->section].group];
         unsigned offset=bases[r->section]+r->offset;
+        #if SHT_RELX == SHT_RELA
+        write32le(target->data+offset,0);
+        put_elf_reloca(s1->symtab,target,offset,R_DATA_PTR,anchors[r->target],r->addend);
+#else
         write32le(target->data+offset,r->addend);
-        put_elf_reloc(s1->symtab,target,offset,R_XTENSA_32,anchors[r->target]);
+        put_elf_reloc(s1->symtab,target,offset,R_DATA_PTR,anchors[r->target]);
+#endif
     }
     for (i=0;i<CC_COUNT(cc_support_symbols);i++) {
         const struct cc_support_symbol *sym=cc_support_symbols+i;

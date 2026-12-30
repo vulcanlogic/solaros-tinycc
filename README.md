@@ -1,7 +1,7 @@
 # TinyCC for SolarOS
 
-`cc` compiles C files and projects into native SolarOS ELF programs on ESP32-S3
-devices with PSRAM. Install the command and its matching `tinycc` library with
+`cc` compiles C files and projects into native SolarOS ELF programs on ESP32-S3, ESP32-P4
+and ESP32-S31 devices with PSRAM. Install the command and its matching `tinycc` library with
 `pkg install cc` from a compatible SolarOS module catalog.
 
 - [C compiler command](packages/cc/README.md)
@@ -11,8 +11,8 @@ devices with PSRAM. Install the command and its matching `tinycc` library with
 ## Build
 
 Place this checkout beside the corresponding `solar_os` checkout. You need
-Python 3.12 or later, CMake, a host C compiler and the ESP32-S3 PlatformIO
-Xtensa toolchain. The build downloads and verifies the pinned upstream TinyCC
+Python 3.12 or later, CMake, a host C compiler and the PlatformIO Xtensa (ESP32-S3) or RISC-V (ESP32-P4 and ESP32-S31)
+toolchain. The build downloads and verifies the pinned upstream TinyCC
 archive, applies the SolarOS backend, and uses the selected firmware SDK and
 production ELF validator.
 
@@ -28,11 +28,15 @@ Set `-DSOLAROS_FIRMWARE_PROJECT_DIR=/path/to/solar_os` for CMake, or export
 firmware checkout. Both native artifacts can also be built together:
 
 ```sh
-python3 compiler/native_build.py
+python3 compiler/native_build.py --target esp32s3
+python3 compiler/native_build.py --target esp32p4
+python3 compiler/native_build.py --target esp32s31
 ```
 
-The default outputs are `.pio/tinycc/native/cc.app.elf` and
-`.pio/tinycc/native/tinycc.library.elf`. The optional built-in firmware `cc`
+The S3 outputs are in `.pio/tinycc/native/`, with RV32 outputs in
+`.pio/tinycc/native-esp32p4/` and `.pio/tinycc/native-esp32s31/`. Each contains
+`cc.app.elf` and `tinycc.library.elf`. CMake uses `-DIDF_TARGET=esp32p4` or
+`-DIDF_TARGET=esp32s31` to select the corresponding target. The optional built-in firmware `cc`
 group uses these same sources. Set `SOLAROS_TINYCC_DIR` in the firmware build
 when this repository is outside the sibling layout.
 
@@ -48,7 +52,8 @@ python3 compiler/build.py --s3-check --gcc-provider
 python3 compiler/check.py
 ```
 
-The compiler reference describes the QEMU and hardware integration checks.
+The compiler reference describes the QEMU, RV32 differential and hardware
+integration checks.
 The isolated emulator harness implements memory/thread host tables with pinned
 PSRAM ELF buffers and internal worker stacks. Joins delete worker tasks
 before releasing their stacks.

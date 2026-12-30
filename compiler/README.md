@@ -6,7 +6,7 @@ catalog. `pkg install jet` also supplies the Jet C headers. See
 [`examples/jet-cube`](examples/jet-cube) for an editable native graphics app.
 
 The optional `cc` firmware group supplies both command and compiler directly
-from the image on ESP32-S3 boards with PSRAM. Custom firmware flavors can select it explicitly when the compiler checkout is available.
+from the image on ESP32-S3, ESP32-P4 and ESP32-S31 boards with PSRAM. Custom firmware flavors can select it explicitly when the compiler checkout is available.
 Both forms use the same source, compiler ABI, SDK and limits. Private allocator,
 libc and compiler symbols are namespaced in each complete relocatable object;
 only its entry point remains global when it is linked. Built-in compiler state
@@ -17,15 +17,14 @@ firmware-linked form, or `--native` for the external ELFs. Both modes check
 help, compilation, recovery, SDK/project builds and execution of generated code.
 Their reports include firmware hashes and memory measurements.
 
-This prototype compiles C **on ESP32-S3** into native modules that use the
+This compiler builds C **on ESP32-S3, ESP32-P4 and ESP32-S31** into native modules that use the
 published SolarOS host and library ABIs. The `tinycc` native library exposes
 a bounded compilation API; the `cc` client reads source and headers from
 device storage and writes validated native ELF files. A Linux-hosted driver
 is also available. These modules remain an experimental installation.
 
-TinyCC is pinned by commit and archive checksum in `upstream.json`. Upstream
-does not provide an Xtensa backend; `xtensa-gen.c` is a new, restricted backend
-for the ESP32-S3 windowed calling convention. The build verifies and extracts
+TinyCC is pinned by commit and archive checksum in `upstream.json`. The SolarOS backends are `xtensa-gen.c` for the ESP32-S3 windowed ABI and
+`riscv32-gen.c` for the RV32IMAF ILP32F ABI used by ESP32-P4 and ESP32-S31. The build verifies and extracts
 the pinned archive under `.pio/tinycc/source`, then applies the local overlays
 there.
 TinyCC and these backend changes use LGPL-2.0-or-later; the fetched source
@@ -34,23 +33,25 @@ contains upstream licensing and copyright notices.
 ## Implemented path
 
 1. TinyCC preprocesses and parses up to eight separate C translation units, generating an
-   Xtensa ELF32 relocatable object with `R_XTENSA_32` word relocations.
+   target ELF32 relocatable object with `R_XTENSA_32` or `R_RISCV_32` word relocations.
 2. The portable C writer in `module.c` lays out `.text`, `.rodata`, `.data`
    and `.bss`, preserves symbol definitions, and emits a shared ELF with
-   `R_XTENSA_RELATIVE` internal pointers and `R_XTENSA_JMP_SLOT` imports.
+   internal pointer and import relocations appropriate to the target.
    Compiling user programs does not require GNU `as` or `ld`.
 3. SolarOS resolves the versioned host symbol. Programs obtain services and
    installed library tables through that ABI, acquire a lease, call the
    provider and release the lease. Library headers still have to be provided
    to the compiler; packaged SDK headers provide these declarations.
 
-The restricted ELF writer also accepts RV32 ILP32F relocatable objects with
+For RV32, the writer accepts ILP32F relocatable objects with
 `R_RISCV_32` word relocations. It produces zero-based load segments and uses
 `R_RISCV_RELATIVE` and `R_RISCV_JUMP_SLOT` for dynamic relocations. The probe in
 `differential/riscv_writer_probe.S` tests the output with a local data pointer,
 BSS and a call through the SolarOS host ABI. Run `check.py --riscv-gcc /path/to/riscv32-esp-elf-gcc`
-after `build.py` to compile and validate this probe. The RV32 compiler code
-generator and its SDK calling convention remain to be implemented.
+after `build.py` to compile and validate this probe. The RV32 compiler
+passes named `float` arguments and results in floating-point registers, uses
+integer register pairs for `double` and 64-bit integers, and uses the ILP32F
+stack and variadic calling convention.
 
 The backend handles signed and unsigned integers through 64 bits, `float`,
 `double`, pointers, byte/halfword access, local arrays, global data, control
@@ -58,21 +59,25 @@ flow, recursion, function pointers, static tables, and register/stack arguments.
 It implements aligned two-word arguments and returns, by-value structures
 (including register and hidden-pointer returns), and variadic definitions with
 `va_start`, `va_arg`, `va_copy` and `va_end`. These calling conventions support
-published SolarOS services and GCC-built module libraries. `long double` has
-the target's 64-bit `double` representation. Jump and frame ranges are checked.
+published SolarOS services and GCC-built module libraries. `long double` uses
+the compiler's 64-bit `double` representation. On RV32, GCC uses a 128-bit
+`long double`, so keep that type out of interfaces with GCC-built providers.
+RV32 floating-point aggregates containing bitfields or exceeding eight bytes
+while otherwise eligible for floating-register passing are rejected. Jump and
+frame ranges are checked.
 
 The compiler build packages target-GCC arithmetic and conversion helpers into
 a closed private bundle. Generated programs that reference these helpers
 receive the bundle with internal relocations; integer-only programs that do
-not need helpers omit it. This adds roughly 10 KiB to helper-using programs;
+not need helpers omit it. This adds roughly 10–16 KiB to helper-using programs;
 the prototype does not yet select individual functions. No additional runtime
 library installation or GNU tools are needed on the device. The bundled GCC
 runtime retains its upstream licensing and runtime exception.
 
 Variable-length arrays, computed goto and inline assembly remain unsupported.
 There is no optimizing pass, general object/archive linker or complete libc.
-Support is experimental and targets ESP32-S3's windowed ABI; this is not a C
-conformance certification or support for other ESP32 variants.
+Support is experimental. The supported targets are the ESP32-S3 windowed ABI
+and RV32 ILP32F on ESP32-P4 and ESP32-S31.
 
 ## C SDK and projects
 
@@ -166,6 +171,20 @@ malformed metadata, recovery, and repeated builds without managed-memory loss.
 Sources, artifact hashes and the console are under `.pio/tinycc/sdk-hil`.
 
 ## GCC comparison tests
+
+For the RV32 backend, install the host Python packages `unicorn` and
+`pyelftools`, then run:
+
+```sh
+python3 compiler/riscv32_differential.py
+```
+
+This rebuilds the RV32 host compiler, compares the corpus against target GCC
+at `-O0` and `-O2`, and exercises GCC callbacks and hard-float aggregate
+arguments and returns. Each corpus object is also converted by the SolarOS
+ELF writer and checked by the production validator. The emulator supplies
+GCC-built fixture services for the comparisons.
+
 
 Run the code-generation and ABI comparison suite with the installed ESP32-S3 toolchain and
 Espressif QEMU:
@@ -295,7 +314,8 @@ inspect the final `SHT_RELA` ELF instead.
 
 ### On-device compiler library
 
-Build the library and client with the installed ESP32-S3 GCC toolchain:
+Build the library and client using the installed target GCC toolchain. The
+following QEMU and HIL scripts exercise the ESP32-S3 artifacts:
 
 ```sh
 python3 compiler/native_build.py
@@ -306,8 +326,10 @@ python3 compiler/file_hil.py --telnet go
 
 Artifacts are `.pio/tinycc/native/tinycc.library.elf` and `cc.app.elf`.
 `native/build.json` records their hashes, imports, SDK hashes, compiler version
-and source hashes. The manifests are in `native-library` and `native-client`;
-these experimental modules are not added to the published package catalog.
+and source hashes. For ESP32-P4 or ESP32-S31 use
+`native_build.py --target esp32p4` or `--target esp32s31`. The corresponding
+artifacts and build report are under `.pio/tinycc/native-esp32p4` or
+`.pio/tinycc/native-esp32s31`. The installable manifests are in `packages/`.
 
 The library uses the existing `memory`, `thread`, `time` and `libc` services.
 It imports no private firmware symbols. Each request runs on a joined 16 KiB
@@ -398,7 +420,7 @@ reports a missing method before using either extension. Update firmware to
 compile the full floating-point corpus. The emulator checks old table sizes,
 missing method pointers, integer compilation and recovery after parser errors.
 The runtime fixes `__DATE__`/`__TIME__` to the Unix epoch and defines
-`__SOLAROS__` and `__ESP32S3__`.
+`__SOLAROS__` and the target macro `__ESP32S3__`, `__ESP32P4__` or `__ESP32S31__`.
 
 The compile request appends a translation-unit array; both earlier request
 prefixes retain their behavior. The API table appends `request_size` for

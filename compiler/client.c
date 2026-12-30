@@ -208,7 +208,7 @@ static int compile_file_work(int argc, char **argv, const solar_os_native_memory
         if (*diagnostics) host->write_utf8(diagnostics, strlen(diagnostics));
         return code;
     }
-    if (solar_os_native_elf_validate(output, metrics.output_bytes, SOLAR_OS_NATIVE_ELF_MACHINE_XTENSA,
+    if (solar_os_native_elf_validate(output, metrics.output_bytes, SOLAR_OS_NATIVE_ELF_MACHINE_HOST,
                                      NULL, w->detail, sizeof(w->detail)) != ESP_OK) {
         print("cc: invalid native output: %s\n", w->detail); return -1;
     }

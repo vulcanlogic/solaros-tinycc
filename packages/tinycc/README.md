@@ -1,13 +1,13 @@
 # TinyCC compiler library
 
-TinyCC supplies the versioned compiler API used by `cc` on ESP32-S3 devices
-with PSRAM. On firmware without the built-in compiler, install the `cc` package
+TinyCC supplies the versioned compiler API used by `cc` on ESP32-S3, ESP32-P4 and ESP32-S31
+devices with PSRAM. On firmware without the built-in compiler, install the `cc` package
 for the command and its matching library.
 The package declares the firmware memory, worker, time and C helper tables it
 requires, so incompatible firmware is rejected during installation.
 
-The optional `cc` firmware group links the same compiler and command into an
-ESP32-S3 image. Library acquisition selects this built-in provider without an
+The optional `cc` firmware group links the same compiler and command into a
+supported firmware image. Library acquisition selects this built-in provider without an
 installed ELF. The usual leases and busy checks protect its worker; unloading
 releases its runtime snapshot while the code and static state remain in the
 image. Private compiler, allocator and frontend symbols are isolated from the

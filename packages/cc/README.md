@@ -1,10 +1,10 @@
 # C compiler
 
-`cc` compiles C source files on ESP32-S3 devices with PSRAM into native SolarOS
+`cc` compiles C source files on ESP32-S3, ESP32-P4 and ESP32-S31 devices with PSRAM into native SolarOS
 applications. On firmware without the built-in compiler, install it with
 `pkg install cc`; its matching `tinycc` library is installed automatically.
 
-Custom firmware can enable the `cc` group on ESP32-S3 boards with PSRAM.
+Custom firmware can enable the `cc` group on these boards with PSRAM.
 It links this command and
 the TinyCC provider into the image using the same sources and ABI. This form
 requires no installed compiler packages. An installed `cc` command

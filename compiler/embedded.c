@@ -21,7 +21,13 @@ int solar_os_cc_generate(const solar_os_cc_request_v1_t *request,
     tcc_set_error_func(s1, NULL, solar_os_cc_diagnostic);
     tcc_set_options(s1, "-nostdinc -nostdlib -fno-common -fno-asynchronous-unwind-tables");
     tcc_define_symbol(s1, "__SOLAROS__", "1");
+#if defined(SOLAR_CC_MCU_ESP32P4)
+    tcc_define_symbol(s1, "__ESP32P4__", "1");
+#elif defined(SOLAR_CC_MCU_ESP32S31)
+    tcc_define_symbol(s1, "__ESP32S31__", "1");
+#else
     tcc_define_symbol(s1, "__ESP32S3__", "1");
+#endif
     tcc_undefine_symbol(s1, "__linux__"); tcc_undefine_symbol(s1, "__linux");
     tcc_undefine_symbol(s1, "linux"); tcc_undefine_symbol(s1, "__unix__");
     tcc_undefine_symbol(s1, "__unix"); tcc_undefine_symbol(s1, "unix");
@@ -64,7 +70,7 @@ int solar_os_cc_generate(const solar_os_cc_request_v1_t *request,
         int symbol = set_elf_sym(s1->symtab, 0, 0, ELF32_ST_INFO(STB_GLOBAL, STT_NOTYPE), 0,
                                  SHN_UNDEF, "solar_os_native_host_v1");
         size_t offset = section_add(data_section, 4, 4);
-        put_elf_reloc(s1->symtab, data_section, offset, R_XTENSA_32, symbol);
+        put_elf_reloc(s1->symtab, data_section, offset, R_DATA_PTR, symbol);
     }
     solar_os_cc_checkpoint();
     alloc_sec_names(s1, 1);
@@ -85,7 +91,10 @@ int solar_os_cc_generate(const solar_os_cc_request_v1_t *request,
     buffer = tcc_mallocz(length);
     table = (Elf32_Shdr *)(buffer + sizeof(header));
     memcpy(header.e_ident, "\177ELF\1\1\1", 7);
-    header.e_type = ET_REL; header.e_machine = EM_XTENSA; header.e_version = EV_CURRENT;
+    header.e_type = ET_REL; header.e_machine = EM_TCC_TARGET; header.e_version = EV_CURRENT;
+#ifdef TCC_TARGET_RISCV32
+    header.e_flags = EF_RISCV_FLOAT_ABI_SINGLE | EF_RISCV_RVC;
+#endif
     header.e_ehsize = sizeof(header); header.e_shoff = sizeof(header);
     header.e_shentsize = sizeof(*table); header.e_shnum = s1->nb_sections;
     header.e_shstrndx = s1->nb_sections - 1;
