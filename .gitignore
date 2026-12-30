@@ -1,0 +1,10 @@
+.pio/
+build/
+__pycache__/
+.pytest_cache/
+managed_components/
+dependencies.lock
+sdkconfig
+sdkconfig.*
+!sdkconfig.defaults
+compile_commands.json
