@@ -139,9 +139,10 @@ typedef struct {
     solar_os_cc_source_v1_t sources[SOLAR_OS_CC_SOURCE_FILES_MAX];
     char output_path[SOLAR_OS_NATIVE_STORAGE_PATH_MAX], parent[SOLAR_OS_NATIVE_STORAGE_PATH_MAX];
     char detail[160];
+    void *output;
 } file_work_t;
 static int compile_file_work(int argc, char **argv, const solar_os_native_memory_api_v1_t *memory,
-    void *output, unsigned capacity, bool create_parents, file_work_t *w)
+    bool create_parents, file_work_t *w)
 {
     const solar_os_native_storage_api_v1_t *storage = solar_os_native_storage_get(host->get_service,
         create_parents ? sizeof(*storage) : SOLAR_OS_NATIVE_STORAGE_BASE_SIZE);
@@ -197,18 +198,36 @@ static int compile_file_work(int argc, char **argv, const solar_os_native_memory
         .cancel = storage->stop_requested, .cancel_user = storage->context,
     };
     if(create_parents) print("cc: compiling %u source file%s\n",input_count,input_count==1?"":"s");
-    code = compile(&request, output, capacity);
-    if (code == SOLAR_OS_NATIVE_ERROR_INVALID_ARGUMENT) {
-        /* An installed command may acquire an older built-in compiler. */
-        request.timeout_ms = 20000;
-        code = compile(&request, output, capacity);
+    /* Leave most of PSRAM available to the compiler's private heap. Grow the
+     * destination only when a provider reports a size error, since older
+     * providers do not report the required ELF size separately. */
+    unsigned capacity = 512U * 1024U;
+    for (;;) {
+        w->output = memory->alloc(capacity);
+        if (!w->output) {
+            print("cc: not enough memory for output\n");
+            return SOLAR_OS_NATIVE_ERROR_NO_MEMORY;
+        }
+        code = compile(&request, w->output, capacity);
+        if (code == SOLAR_OS_NATIVE_ERROR_INVALID_ARGUMENT && request.timeout_ms != 20000) {
+            /* An installed command may acquire an older built-in compiler. */
+            request.timeout_ms = 20000;
+            code = compile(&request, w->output, capacity);
+        }
+        if (code != SOLAR_OS_NATIVE_ERROR_INVALID_SIZE || capacity == SOLAR_OS_CC_OUTPUT_MAX)
+            break;
+        if (request.cancel && request.cancel(request.cancel_user))
+            return SOLAR_OS_NATIVE_ERROR_TIMEOUT;
+        memory->free(w->output);
+        w->output = NULL;
+        capacity *= 2U;
     }
     if (code) {
         print("cc: compilation failed (%d)\n", code);
         if (*diagnostics) host->write_utf8(diagnostics, strlen(diagnostics));
         return code;
     }
-    if (solar_os_native_elf_validate(output, metrics.output_bytes, SOLAR_OS_NATIVE_ELF_MACHINE_HOST,
+    if (solar_os_native_elf_validate(w->output, metrics.output_bytes, SOLAR_OS_NATIVE_ELF_MACHINE_HOST,
                                      NULL, w->detail, sizeof(w->detail)) != ESP_OK) {
         print("cc: invalid native output: %s\n", w->detail); return -1;
     }
@@ -220,20 +239,21 @@ static int compile_file_work(int argc, char **argv, const solar_os_native_memory
         code=storage->make_directories(storage->context,w->parent,true);
         if(code) {print("cc: output directory: %s\n",error_text(code));return code;}
     }
-    code = storage->replace_file(storage->context, w->output_path, output, metrics.output_bytes);
+    code = storage->replace_file(storage->context, w->output_path, w->output, metrics.output_bytes);
     if (code) { print("cc: %s: %s\n", output_name, error_text(code)); return code; }
     print("cc: %s (%u bytes, %u ms)\n", output_name, metrics.output_bytes, metrics.elapsed_ms);
     return 0;
 }
 static int compile_file(int argc, char **argv, const solar_os_native_memory_api_v1_t *memory,
-    void *output, unsigned capacity, bool create_parents)
+    bool create_parents)
 {
     file_work_t *work=memory->alloc(sizeof(*work));
     if(!work) {print("cc: not enough memory for file paths\n");return SOLAR_OS_NATIVE_ERROR_NO_MEMORY;}
     memset(work,0,sizeof(*work));
-    int code=compile_file_work(argc,argv,memory,output,capacity,create_parents,work);
+    int code=compile_file_work(argc,argv,memory,create_parents,work);
     for(unsigned i=0;i<SOLAR_OS_CC_SOURCE_FILES_MAX;++i)
         if(work->sources[i].text)memory->free((void *)work->sources[i].text);
+    if (work->output) memory->free(work->output);
     memory->free(work);return code;
 }
 static int compile_project(int argc, char **argv, const solar_os_native_memory_api_v1_t *memory)
@@ -254,9 +274,7 @@ static int compile_project(int argc, char **argv, const solar_os_native_memory_a
     for(unsigned i=0;i<project->source_count;++i)args[count++]=project->sources[i];
     for(unsigned i=0;i<project->include_count;++i) {args[count++]="-I";args[count++]=project->include_dirs[i];}
     args[count++]="-o";args[count++]=project->output;
-    void *output=memory->alloc(SOLAR_OS_CC_OUTPUT_MAX);
-    if(!output) {print("cc build: not enough memory for output\n");code=SOLAR_OS_NATIVE_ERROR_NO_MEMORY;}
-    else {code=compile_file(count,args,memory,output,SOLAR_OS_CC_OUTPUT_MAX,true);memory->free(output);}
+    code=compile_file(count,args,memory,true);
     memory->free(project);return code;
 }
 int app_main(int argc, char **argv)
@@ -289,8 +307,13 @@ int app_main(int argc, char **argv)
         libraries->release(lease);return code;
     }
     bool diagnostic_mode = equal(argv[1], "--self-test") || equal(argv[1], "--demo-hex") ||
-                           equal(argv[1], "--scalar-hex") || equal(argv[1], "--emit-hex");
-    const unsigned capacity = diagnostic_mode ? 256 * 1024 : SOLAR_OS_CC_OUTPUT_MAX;
+                           equal(argv[1], "--scalar-hex") || (argc == 3 && equal(argv[1], "--emit-hex"));
+    if (!diagnostic_mode) {
+        code = compile_file(argc, argv, memory, false);
+        libraries->release(lease);
+        return code;
+    }
+    const unsigned capacity = 256 * 1024;
     void *output = memory->alloc(capacity);
     if (!output) { print("cc: not enough memory for output\n"); libraries->release(lease); return -4; }
     if (equal(argv[1], "--self-test")) {
@@ -315,6 +338,6 @@ int app_main(int argc, char **argv)
             }
             print("CC_ELF_END\n");
         }
-    } else code = compile_file(argc, argv, memory, output, capacity, false);
+    } else code = SOLAR_OS_NATIVE_ERROR_INVALID_ARGUMENT;
     memory->free(output); libraries->release(lease); return code;
 }
