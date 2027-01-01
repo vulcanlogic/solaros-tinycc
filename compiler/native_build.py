@@ -316,8 +316,10 @@ SECTIONS {
                             HERE/"include/solar_os_cc_runtime_source.h"]}, "artifacts": {}}
     for name in ("tinycc.library.elf", "cc.app.elf"):
         path = output / name
-        imports = verify(path, {"solar_os_native_library_host_v1", "solar_os_native_host_v1",
-                                "memcpy", "memmove", "memset", "memcmp", "strlen", "setjmp", "longjmp"}, machine=243 if riscv else 94)
+        allowed_imports = {"solar_os_native_library_host_v1", "solar_os_native_host_v1",
+                           "memcpy", "memmove", "memset", "memcmp", "strlen", "setjmp", "longjmp"}
+        # Older firmware's verifier only accepts Xtensa and has no machine argument.
+        imports = verify(path, allowed_imports, machine=243) if riscv else verify(path, allowed_imports)
         run(CACHE / "elf-check", *(["--riscv"] if riscv else []), path)
         report["artifacts"][name] = {"bytes": path.stat().st_size, "imports": imports,
                                      "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}

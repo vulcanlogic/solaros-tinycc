@@ -12,6 +12,11 @@
 #include "sdk_cli.h"
 #include "project.h"
 
+/* Firmware releases before the RISC-V port only compile native Xtensa apps. */
+#ifndef SOLAR_OS_NATIVE_ELF_MACHINE_HOST
+#define SOLAR_OS_NATIVE_ELF_MACHINE_HOST SOLAR_OS_NATIVE_ELF_MACHINE_XTENSA
+#endif
+
 static const char library_source[] =
 #include "library_probe.inc"
 ;
